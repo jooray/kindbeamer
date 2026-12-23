@@ -51,8 +51,12 @@ OwnedDevice device(String name, String serial) => OwnedDevice(
 /// Stands in for the real client so a UI test can drive a whole send without a
 /// network, an account, or a signature.
 class FakeStkClient extends StkClient {
-  FakeStkClient({this.devices = const [], this.failWith, this.listFailure})
-    : super(fakeDeviceInfo());
+  FakeStkClient({
+    this.devices = const [],
+    this.failWith,
+    this.listFailure,
+    this.onSend,
+  }) : super(fakeDeviceInfo());
 
   final List<OwnedDevice> devices;
 
@@ -62,6 +66,9 @@ class FakeStkClient extends StkClient {
   /// When set, the first `getOwnedDevices` throws it — a stale registration or
   /// a service that is not answering.
   Object? listFailure;
+
+  /// Runs as each upload begins, with its title; throwing fails that one send.
+  final Future<void> Function(String title)? onSend;
 
   final List<String> sent = [];
 
@@ -90,6 +97,7 @@ class FakeStkClient extends StkClient {
     void Function(int sent, int total)? onProgress,
   }) async {
     if (failWith != null) throw failWith!;
+    await onSend?.call(title);
     conversions[title] = forceConvert;
     onProgress?.call(512, 1024);
     onProgress?.call(1024, 1024);

@@ -71,18 +71,28 @@ class Trouble {
           needsSignIn: false,
         );
 
-  factory Trouble.sending(Object error) => _rejected(error)
+  /// [delivered] and [waiting] count the queue around the failure: a send of
+  /// several documents can stop halfway, and the reader has to know which.
+  factory Trouble.sending(Object error, {int delivered = 0, int waiting = 0}) =>
+      _rejected(error)
       ? Trouble(
           sentence:
               'Amazon refused the send: this installation is no longer '
               'registered.',
-          recovery: 'Sign in again, then send. Nothing was delivered.',
+          recovery:
+              'Sign in again, then send. '
+              '${delivered == 0 ? 'Nothing was delivered.' : '$delivered already delivered, $waiting still waiting.'}',
           detail: '$error',
           needsSignIn: true,
         )
       : Trouble(
-          sentence: 'The send did not go through.',
-          recovery: 'Check the connection, then try again.',
+          sentence: delivered == 0
+              ? 'The send did not go through.'
+              : 'The send stopped halfway: $delivered delivered, '
+                    '$waiting still waiting.',
+          recovery: delivered == 0
+              ? 'Check the connection, then try again.'
+              : 'Check the connection, then send the rest.',
           detail: '$error',
           needsSignIn: false,
         );
@@ -176,9 +186,9 @@ class AppState extends ChangeNotifier {
   Future<void> loadPrefs() async {
     try {
       if (await _prefsFile.exists()) {
-        final m =
-            json.decode(await _prefsFile.readAsString())
-                as Map<String, dynamic>;
+        final m = json.decode(
+          await _prefsFile.readAsString(),
+        ) as Map<String, dynamic>;
         selectedSerials = ((m['selected'] as List?) ?? [])
             .cast<String>()
             .toSet();
@@ -256,8 +266,11 @@ class AppState extends ChangeNotifier {
   /// (or HTML, where no converter exists) as soon as it lands in the queue —
   /// that way the format banner and the size shown are the ones really sent.
   Future<void> _convertPending() async {
-    for (final doc in docs) {
-      if (!doc.needsConversion || doc.converting) continue;
+    // A copy: rows come and go while a converter runs.
+    for (final doc in docs.toList()) {
+      if (!doc.needsConversion || doc.converting || !docs.contains(doc)) {
+        continue;
+      }
       doc.converting = true;
       notifyListeners();
       try {
@@ -301,6 +314,9 @@ class AppState extends ChangeNotifier {
   }
 
   void clearDocs() {
+    // The queue under a send in progress is not cleared: it would drop the
+    // waiting documents while the window reports them delivered.
+    if (phase == SendPhase.sending) return;
     docs.clear();
     selectedIndex = -1;
     phase = SendPhase.idle;
@@ -446,9 +462,14 @@ class AppState extends ChangeNotifier {
     sendTrouble = null;
     notifyListeners();
     final targets = selectedSerials.toList();
-    final count = docs.length;
-    for (var i = 0; i < docs.length; i++) {
-      final doc = docs[i];
+    // What was in the queue when Send was pressed. The queue itself stays
+    // live: a row removed meanwhile is not sent, a file that arrives waits.
+    final queue = docs.toList();
+    final delivered = <DocItem>[];
+    final count = queue.length;
+    for (var i = 0; i < count; i++) {
+      final doc = queue[i];
+      if (!docs.contains(doc)) continue;
       statusMessage = 'Sending ${doc.name} (${i + 1} of $count)';
       progress = i / count;
       notifyListeners();
@@ -475,22 +496,44 @@ class AppState extends ChangeNotifier {
           },
         );
       } catch (e) {
+        // What is on the Kindle leaves the queue, so sending again never
+        // delivers it twice.
+        _dropDelivered(delivered);
         phase = SendPhase.error;
-        sendTrouble = Trouble.sending(e);
+        sendTrouble = Trouble.sending(
+          e,
+          delivered: delivered.length,
+          waiting: docs.length,
+        );
         statusMessage = sendTrouble!.sentence;
         notifyListeners();
         return false;
       }
+      delivered.add(doc);
     }
-    phase = SendPhase.done;
-    progress = 1;
-    final sent = docs.length;
-    docs.clear();
-    selectedIndex = -1;
-    statusMessage =
-        '${_plural(sent, 'document')} delivered to '
+    _dropDelivered(delivered);
+    final report =
+        '${_plural(delivered.length, 'document')} delivered to '
         '${_plural(targets.length, 'device')}.';
+    if (docs.isEmpty) {
+      phase = SendPhase.done;
+      progress = 1;
+      statusMessage = report;
+    } else {
+      // Files arrived during the send. Done would close the window on them.
+      phase = SendPhase.idle;
+      progress = 0;
+      statusMessage = '';
+      notice = report;
+    }
     notifyListeners();
     return true;
+  }
+
+  void _dropDelivered(List<DocItem> delivered) {
+    final kept = selectedDoc;
+    docs.removeWhere(delivered.contains);
+    selectedIndex = kept == null ? -1 : docs.indexOf(kept);
+    if (selectedIndex < 0 && docs.isNotEmpty) selectedIndex = 0;
   }
 }

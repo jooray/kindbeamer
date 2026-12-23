@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+
 import 'dart:convert';
 
 import 'package:kindbeamer/src/amazon/device_id.dart';
@@ -8,6 +9,8 @@ import 'package:kindbeamer/src/convert/markdown.dart';
 import 'package:kindbeamer/src/state/documents.dart';
 import 'package:kindbeamer/src/state/app_state.dart';
 import 'package:kindbeamer/src/state/credentials_store.dart';
+
+import 'support/fake_client.dart';
 
 void main() {
   late Directory tmp;
@@ -38,9 +41,9 @@ void main() {
     expect(DeviceId.isValidSerial(first.deviceId.serial), isTrue);
     expect(first.deviceId.pid, DeviceId.pidFor(first.deviceId.serial));
 
-    final stored =
-        json.decode(await File('${tmp.path}/settings.json').readAsString())
-            as Map<String, dynamic>;
+    final stored = json.decode(
+      await File('${tmp.path}/settings.json').readAsString(),
+    ) as Map<String, dynamic>;
     expect(stored['device_serial'], first.deviceId.serial);
 
     final second = newState();
@@ -98,9 +101,9 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 20));
 
       // The Android print service reads this key from settings.json itself.
-      final saved =
-          json.decode(File('${tmp.path}/settings.json').readAsStringSync())
-              as Map<String, dynamic>;
+      final saved = json.decode(
+        File('${tmp.path}/settings.json').readAsStringSync(),
+      ) as Map<String, dynamic>;
       expect(saved['print_auto_send'], isTrue);
 
       final second = newState();
@@ -214,5 +217,142 @@ void main() {
     state.toggleDevice('SERIAL1', true);
     expect(state.signedIn, isFalse);
     expect(state.canSend, isFalse);
+  });
+
+  group('sending a queue', () {
+    AppState ready(FakeStkClient client) {
+      final state = AppState(
+        supportDir: tmp,
+        store: CredentialsStore(tmp),
+        client: client,
+      );
+      state.selectedSerials = {'SERIAL1'};
+      return state;
+    }
+
+    List<String> names(AppState state) =>
+        state.docs.map((d) => d.name).toList();
+
+    test('a retry after a failure does not send twice', () async {
+      var offline = true;
+      final client = FakeStkClient(
+        onSend: (title) async {
+          if (title == 'b' && offline) throw const SocketException('offline');
+        },
+      );
+      final state = ready(client);
+      state.addFiles([
+        write('a.pdf').path,
+        write('b.pdf').path,
+        write('c.pdf').path,
+      ]);
+      state.selectDoc(2);
+
+      expect(await state.send(), isFalse);
+      expect(state.phase, SendPhase.error);
+      expect(names(state), ['b.pdf', 'c.pdf'], reason: 'a was delivered');
+      expect(state.selectedDoc!.name, 'c.pdf');
+      expect(
+        state.sendTrouble!.sentence,
+        contains('1 delivered, 2 still waiting'),
+      );
+
+      offline = false;
+      expect(await state.send(), isTrue);
+      expect(client.sent, ['a', 'b', 'c']);
+    });
+
+    test('a failure of the first document claims no delivery', () async {
+      final state = ready(
+        FakeStkClient(failWith: const SocketException('offline')),
+      );
+      state.addFiles([write('a.pdf').path]);
+      expect(await state.send(), isFalse);
+      expect(state.sendTrouble!.sentence, 'The send did not go through.');
+      expect(names(state), ['a.pdf']);
+    });
+
+    test('removing a delivered row while sending skips nothing', () async {
+      late AppState state;
+      final client = FakeStkClient(
+        onSend: (title) async {
+          if (title == 'b') state.removeDoc(0);
+        },
+      );
+      state = ready(client);
+      state.addFiles([
+        write('a.pdf').path,
+        write('b.pdf').path,
+        write('c.pdf').path,
+      ]);
+      expect(await state.send(), isTrue);
+      expect(client.sent, ['a', 'b', 'c']);
+      expect(state.statusMessage, '3 documents delivered to 1 device.');
+    });
+
+    test('a waiting row removed while sending stays home', () async {
+      late AppState state;
+      final client = FakeStkClient(
+        onSend: (title) async {
+          if (title == 'a') state.removeDoc(1);
+        },
+      );
+      state = ready(client);
+      state.addFiles([write('a.pdf').path, write('b.pdf').path]);
+      expect(await state.send(), isTrue);
+      expect(client.sent, ['a']);
+      expect(state.statusMessage, '1 document delivered to 1 device.');
+    });
+
+    test('the queue cannot be emptied from under a send', () async {
+      late AppState state;
+      final client = FakeStkClient(
+        onSend: (title) async {
+          if (title == 'a') state.clearDocs();
+        },
+      );
+      state = ready(client);
+      state.addFiles([write('a.pdf').path, write('b.pdf').path]);
+      expect(await state.send(), isTrue);
+      expect(client.sent, ['a', 'b']);
+      expect(state.statusMessage, '2 documents delivered to 1 device.');
+    });
+
+    test('a file that arrives during a send waits for its own', () async {
+      late AppState state;
+      final client = FakeStkClient(
+        onSend: (title) async {
+          if (title == 'a') state.addFiles([write('late.pdf').path]);
+        },
+      );
+      state = ready(client);
+      state.addFiles([write('a.pdf').path, write('b.pdf').path]);
+      expect(await state.send(), isTrue);
+      expect(client.sent, ['a', 'b']);
+      expect(names(state), ['late.pdf']);
+      expect(state.selectedDoc!.name, 'late.pdf');
+      expect(state.phase, SendPhase.idle, reason: 'done would close it');
+      expect(state.notice, '2 documents delivered to 1 device.');
+    });
+  });
+
+  test('removing a file mid-conversion still converts the next', () async {
+    final state = newState(
+      convertMarkdown: (source, workDir) async {
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+        final out = File('${source.path}.html')..writeAsStringSync('<p>x</p>');
+        return ConvertedDoc(
+          path: out.path,
+          format: DocFormat.forExtension('html')!,
+          note: 'converted to HTML',
+        );
+      },
+    );
+    await state.loadPrefs();
+    state.addFiles([write('a.md').path, write('b.md').path]);
+    state.removeDoc(0);
+    await Future<void>.delayed(const Duration(milliseconds: 150));
+    expect(state.docs.single.name, 'b.md');
+    expect(state.docs.single.needsConversion, isFalse);
   });
 }
