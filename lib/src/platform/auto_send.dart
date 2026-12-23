@@ -185,17 +185,21 @@ class SendRequest {
       }
     }
 
-    while (state.converting) {
-      await Future<void>.delayed(const Duration(milliseconds: 100));
+    Future<String?> unconvertible() async {
+      while (state.converting) {
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      }
+      final stuck = state.docs
+          .where((d) => d.needsConversion && d.uploadPath == d.path)
+          .firstOrNull;
+      return stuck == null
+          ? null
+          : 'could not convert ${stuck.name}: '
+                '${stuck.conversionNote ?? 'no converter'}';
     }
-    final unconverted = state.docs.where((d) => d.needsConversion).toList();
-    if (unconverted.any((d) => d.uploadPath == d.path)) {
-      return fail(
-        failed,
-        'could not convert ${unconverted.first.name}: '
-        '${unconverted.first.conversionNote ?? 'no converter'}',
-      );
-    }
+
+    final stuck = await unconvertible();
+    if (stuck != null) return fail(failed, stuck);
 
     final names = chosen.map((d) => d.deviceName).join(', ');
     final what = state.docs.length == 1
@@ -208,14 +212,26 @@ class SendRequest {
       o.writeln('KindBeamer: dry run, would send $what to $names$layout');
       return ok;
     }
-    if (!await state.send()) {
-      final t = state.sendTrouble;
-      return fail(
-        t != null && t.needsSignIn ? notSignedIn : failed,
-        t == null ? 'the send did not start' : '${t.sentence} ${t.detail}',
-      );
-    }
-    o.writeln('KindBeamer: sent $what to $names$layout');
+    // The system may hand over the files in several events, the later ones
+    // while the first is uploading. Those wait in the queue: send until it is
+    // empty, or the command would report them sent.
+    var late = 0;
+    do {
+      if (late > 0) {
+        final stuck = await unconvertible();
+        if (stuck != null) return fail(failed, stuck);
+      }
+      if (!await state.send()) {
+        final t = state.sendTrouble;
+        return fail(
+          t != null && t.needsSignIn ? notSignedIn : failed,
+          t == null ? 'the send did not start' : '${t.sentence} ${t.detail}',
+        );
+      }
+      late += state.docs.length;
+    } while (state.docs.isNotEmpty);
+    final more = late == 0 ? '' : ' and $late more';
+    o.writeln('KindBeamer: sent $what$more to $names$layout');
     return ok;
   }
 

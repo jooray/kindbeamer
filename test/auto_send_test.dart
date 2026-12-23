@@ -173,6 +173,24 @@ void main() {
     expect(out, contains('dry run, would send "T" to Paperwhite'));
   });
 
+  test('files handed over during the upload are sent too', () async {
+    late AppState state;
+    final client = FakeStkClient(
+      devices: kindles,
+      onSend: (title) async {
+        if (title == 'a') state.addFiles([pdf('b.pdf'), pdf('c.pdf')]);
+      },
+    );
+    state = await signedIn(client);
+    final (code, out, _) = await run(
+      SendRequest.parse(['--send', pdf('a.pdf')])!,
+      state,
+    );
+    expect(code, SendRequest.ok);
+    expect(client.sent, ['a', 'b', 'c']);
+    expect(out, contains('sent "a" and 2 more to Paperwhite'));
+  });
+
   test('fails with a status a script can test', () async {
     final noClient = AppState(supportDir: tmp, store: CredentialsStore(tmp));
     var (code, _, err) = await run(
