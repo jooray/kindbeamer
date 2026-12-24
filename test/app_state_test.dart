@@ -41,9 +41,9 @@ void main() {
     expect(DeviceId.isValidSerial(first.deviceId.serial), isTrue);
     expect(first.deviceId.pid, DeviceId.pidFor(first.deviceId.serial));
 
-    final stored = json.decode(
-      await File('${tmp.path}/settings.json').readAsString(),
-    ) as Map<String, dynamic>;
+    final stored =
+        json.decode(await File('${tmp.path}/settings.json').readAsString())
+            as Map<String, dynamic>;
     expect(stored['device_serial'], first.deviceId.serial);
 
     final second = newState();
@@ -101,9 +101,9 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 20));
 
       // The Android print service reads this key from settings.json itself.
-      final saved = json.decode(
-        File('${tmp.path}/settings.json').readAsStringSync(),
-      ) as Map<String, dynamic>;
+      final saved =
+          json.decode(File('${tmp.path}/settings.json').readAsStringSync())
+              as Map<String, dynamic>;
       expect(saved['print_auto_send'], isTrue);
 
       final second = newState();

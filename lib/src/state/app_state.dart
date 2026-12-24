@@ -186,9 +186,9 @@ class AppState extends ChangeNotifier {
   Future<void> loadPrefs() async {
     try {
       if (await _prefsFile.exists()) {
-        final m = json.decode(
-          await _prefsFile.readAsString(),
-        ) as Map<String, dynamic>;
+        final m =
+            json.decode(await _prefsFile.readAsString())
+                as Map<String, dynamic>;
         selectedSerials = ((m['selected'] as List?) ?? [])
             .cast<String>()
             .toSet();
